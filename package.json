@@ -1,0 +1,36 @@
+{
+    "name": "@presource/comfy",
+    "version": "1.0.0",
+    "description": "ComfyUI node utilities",
+    "type": "module",
+    "main": "src/index.ts",
+    "module": "src/index.ts",
+    "exports": {
+        ".": {
+            "types": "./src/index.ts",
+            "default": "./src/index.ts"
+        }
+    },
+    "types": "src/index.ts",
+    "files": [
+        "src"
+    ],
+    "publishConfig": {
+        "access": "public",
+        "registry": "https://registry.npmjs.org"
+    },
+    "scripts": {
+        "test": "vitest run --coverage",
+        "typecheck": "tsc --noEmit",
+        "release": "vite-node ../../../scripts/publish-safe.ts"
+    },
+    "author": "NQQT",
+    "license": "ISC",
+    "dependencies": {
+        "@presource/core": "*"
+    },
+    "devDependencies": {
+        "@vitest/coverage-v8": "^4.1.12",
+        "vitest": "^4.1.12"
+    }
+}
