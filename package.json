@@ -1,6 +1,6 @@
 {
     "name": "@presource/comfy",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "ComfyUI node utilities",
     "type": "module",
     "main": "src/index.ts",

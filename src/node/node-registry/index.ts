@@ -130,6 +130,7 @@ import { ResizeImageMaskNode } from './ResizeImageMaskNode';
 import { ConditioningZeroOut } from './ConditioningZeroOut';
 import { ReferenceLatent } from './ReferenceLatent';
 import { GetImageSize } from './GetImageSize';
+import { SkipLayerGuidanceDiTSimple } from './SkipLayerGuidanceDiTSimple';
 
 // Built-in ComfyUI primitives & text nodes
 import { PrimitiveBoolean } from './PrimitiveBoolean';
@@ -302,6 +303,7 @@ export const comfyNodeRegistry: Record<string, NodeWidgetLayout> = {
     ConditioningZeroOut,
     ReferenceLatent,
     GetImageSize,
+    SkipLayerGuidanceDiTSimple,
 
     // Built-in ComfyUI primitives & text nodes
     PrimitiveBoolean,

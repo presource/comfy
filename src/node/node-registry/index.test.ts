@@ -16,9 +16,11 @@ describe('comfyNodeRegistry missing node entries', () => {
             'MiniMaxH3TurboLoRA',
             'MiniMaxH3TurboSampler',
             'ResizeImageMaskNode',
+            'SkipLayerGuidanceDiTSimple',
             'LTXVImgToVideoInplace',
             'VAEDecodeAudio',
         ].map(isNodeRegistered)).toEqual([
+            true,
             true,
             true,
             true,
@@ -371,6 +373,74 @@ describe('comfyNodeRegistry missing node entries', () => {
                 step: 0.01,
                 display: 'number',
             },
+        ]);
+    });
+
+    // SkipLayerGuidanceDiTSimple (comfy_extras/nodes_slg.py) receives the model
+    // through a connection, so the model never appears in widgets_values; the
+    // four scalar controls below start at index 0 and keep source order.
+    it('registers SkipLayerGuidanceDiTSimple with its four scalar widgets', () => {
+        expect(comfyNodeRegistry.SkipLayerGuidanceDiTSimple).toEqual({
+            nodeType: 'SkipLayerGuidanceDiTSimple',
+            displayName: 'Skip Layer Guidance DiT Simple',
+            category: 'advanced/guidance',
+            github: {
+                repo: 'https://github.com/comfyanonymous/ComfyUI',
+                path: 'comfy_extras/nodes_slg.py',
+                extension: 'ComfyUI',
+            },
+            widgets: [
+                {
+                    name: 'double_layers',
+                    label: 'Double Layers',
+                    widgetType: 'STRING',
+                    default: '7, 8, 9',
+                    multiline: false,
+                    advanced: true,
+                    tooltip: 'Comma-separated transformer double-block indices whose layers are skipped for the negative pass.',
+                },
+                {
+                    name: 'single_layers',
+                    label: 'Single Layers',
+                    widgetType: 'STRING',
+                    default: '7, 8, 9',
+                    multiline: false,
+                    advanced: true,
+                    tooltip: 'Comma-separated transformer single-block indices whose layers are skipped for the negative pass.',
+                },
+                {
+                    name: 'start_percent',
+                    label: 'Start Percent',
+                    widgetType: 'FLOAT',
+                    default: 0.0,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.001,
+                    advanced: true,
+                },
+                {
+                    name: 'end_percent',
+                    label: 'End Percent',
+                    widgetType: 'FLOAT',
+                    default: 1.0,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.001,
+                    advanced: true,
+                },
+            ],
+        });
+    });
+
+    // Positional labels stop after the fourth control: index 4 must fall back
+    // to "#5" so no phantom widget slot shifts saved widgets_values.
+    it('labels SkipLayerGuidanceDiTSimple widgets zero through three and falls back at four', () => {
+        expect([0, 1, 2, 3, 4].map(index => getWidgetLabel('SkipLayerGuidanceDiTSimple', index))).toEqual([
+            'Double Layers',
+            'Single Layers',
+            'Start Percent',
+            'End Percent',
+            '#5',
         ]);
     });
 });
