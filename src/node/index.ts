@@ -5,6 +5,7 @@ export * from './ui-node';
 export * from './workflow-parser';
 export * from './workflow-sort';
 export * from './workflow-prompt';
+export * from './seed-control';
 export * from './preference-variables';
 export * from './workflow-serialize';
 export * from './base64';
