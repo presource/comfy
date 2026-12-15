@@ -35,11 +35,27 @@
 // MODES (ComfyUI's vocabulary; `fixed` and this registry's `keep` are the same
 // no-op — both accepted, see parseSeedControlMode):
 //
-//   randomize → a fresh uniform integer inside the widget's declared range
+//   randomize → a fresh uniform integer inside the widget's declared range;
+//               the mode is then PINNED to `keep` (see the lock rule below)
 //   increment → current + step, clamped into the range
 //   decrement → current - step, clamped into the range
 //   keep/fixed → untouched (no change entry is produced, so callers can tell
 //                "nothing happened" from "value happened to be identical")
+//
+// LOCK RULE — `randomize` is a ONE-SHOT that ends in `keep`.
+//
+// A generation can now be restored from its image (the server stores the exact
+// document it submitted, and the image will carry that json). A restored
+// document must reproduce the image, which is only possible when re-submitting
+// it is a FIXED POINT: a concrete seed plus a mode that never advances it.
+// `randomize` by definition rolls a new seed on the next submit, so it is
+// consumed: the same pass that generates the seed rewrites the control slot to
+// `keep` (both in the tree and therefore in the submitted payload). After one
+// Generate the field reads "<concrete seed> + keep", i.e. exactly what the pod
+// ran and exactly what restoration needs.
+// `increment` / `decrement` are intentionally NOT pinned: they exist to walk
+// the seed across runs, so the caller's own tree keeps walking; the document
+// they produce still carries the concrete seed that was submitted.
 //
 // SEMANTICS DECISION — the produced value is BOTH submitted and left in the
 // widget. LiteGraph's own frontend submits the widget's current value and only
@@ -351,6 +367,10 @@ export function resolveSeedControls(node: UINode): SeedControlTarget[] {
  * increment/decrement clamp at the bounds instead of wrapping: wrapping a seed
  * from max back to 0 would silently replay an early seed, while a clamp leaves
  * a visible, inspectable value.
+ *
+ * This function only computes the NUMBER. The randomize lock (rewriting the
+ * control slot to `keep`) is part of applySeedControls, because that is the
+ * place that knows the control slot index.
  */
 export function nextSeedValue(
     value: unknown,
@@ -382,10 +402,19 @@ export type SeedControlChange = {
     widgetName: string;
     /** Behavior that produced the new value (never `keep`). */
     mode: Exclude<SeedControlMode, 'keep'>;
-    /** Value replaced. */
+    /** Value replaced. Equals `to` in the one pathological case where
+     *  `randomize` produced the number already stored, leaving only the
+     *  mode pin below as the actual change. */
     from: number;
     /** Value now in the tree — exactly what the next serialization submits. */
     to: number;
+    /**
+     * widgets_values index of the control slot this pass rewrote to `keep`
+     * (the randomize lock), or null when nothing was pinned: the mode was
+     * increment/decrement, or the node carries no control slot in its
+     * widgets_values to pin.
+     */
+    pinnedControlIndex: number | null;
 };
 
 /** Options for applySeedControls(). */
@@ -398,13 +427,18 @@ export type ApplySeedControlsOptions = {
  * Advance every seed in a node tree according to its Control After Generate
  * mode, returning a NEW tree plus the list of changes.
  *
+ * A `randomize` seed is generated AND its mode is pinned to `keep` in the same
+ * pass (the lock rule in the file header): the returned tree is what a caller
+ * serializes into the submitted document, and that document must be a fixed
+ * point so a generation restored from its image reproduces the image.
+ *
  * Purity/identity contract (what makes this safe for React state):
  *   • the input tree is never mutated;
  *   • untouched nodes, untouched widget arrays and untouched subgraph arrays
  *     keep their identity, so a setState(tree) with zero changes causes no
  *     re-render churn;
- *   • a change replaces only the seed widget object, its node object, and the
- *     ancestor chain of that node.
+ *   • a change replaces only the touched widget objects (seed, and the pinned
+ *     control), its node object, and the ancestor chain of that node.
  *
  * Subgraphs are walked recursively: wrapper nodes hold no executable
  * class_type, and flattenSubgraphNodes() (workflow-prompt.ts:252) is what puts
@@ -412,7 +446,8 @@ export type ApplySeedControlsOptions = {
  *
  * The caller commits the returned tree, THEN serializes it. That ordering is
  * the whole point: the serialized document (applyWidgetEditsToRaw /
- * editorTreeToApiPrompt) must contain the advanced value, not the previous one.
+ * editorTreeToApiPrompt) must contain the advanced value and the pinned mode,
+ * not the previous ones.
  */
 export function applySeedControls(
     nodes: ReadonlyArray<UINode>,
@@ -438,13 +473,38 @@ export function applySeedControls(
                 if (!slot) continue;
                 const from = clampSeed(toSeedNumber(slot.value, target.min), target.min, target.max);
                 const to = nextSeedValue(slot.value, target, options.random);
-                // increment/decrement already at a bound produce the same
-                // number — report nothing rather than a no-op change.
-                if (to === from) continue;
+
+                // RANDOMIZE LOCK (see the file header): the pass that generates
+                // the seed also consumes the mode, so the document it returns is
+                // a fixed point — resubmitting it (restoration from an image)
+                // replays this exact seed instead of rolling a new one. Only a
+                // slot that actually exists in widgets_values can be pinned;
+                // `keep`/`fixed` already ARE the pinned state and are left
+                // byte-identical for round-trip stability.
+                const controlSlot =
+                    target.controlIndex === null
+                        ? undefined
+                        : widgets.find((widget) => widget.index === target.controlIndex);
+                const pinControl =
+                    target.mode === 'randomize' &&
+                    controlSlot !== undefined &&
+                    controlSlot.value !== 'keep' &&
+                    controlSlot.value !== 'fixed';
+
+                // increment/decrement already at a bound produce the same number
+                // — report nothing rather than a no-op change. Randomize can only
+                // be "same number" by a 1-in-2^53 coincidence, and even then the
+                // mode pin above is a real change worth reporting.
+                if (to === from && !pinControl) continue;
+
                 if (widgets === node.widgets) widgets = node.widgets.slice();
-                widgets = widgets.map((widget) =>
-                    widget.index === target.valueIndex ? { ...widget, value: to } : widget,
-                );
+                widgets = widgets.map((widget) => {
+                    if (widget.index === target.valueIndex) return { ...widget, value: to };
+                    if (pinControl && widget.index === target.controlIndex) {
+                        return { ...widget, value: 'keep' };
+                    }
+                    return widget;
+                });
                 changes.push({
                     nodeId: node.id,
                     widgetIndex: target.valueIndex,
@@ -452,6 +512,7 @@ export function applySeedControls(
                     mode: target.mode as Exclude<SeedControlMode, 'keep'>,
                     from,
                     to,
+                    pinnedControlIndex: pinControl ? target.controlIndex : null,
                 });
             }
             if (widgets !== node.widgets) result = { ...result, widgets };

@@ -9,12 +9,19 @@
 // against the same UINode shape the dashboard and the prompt serializer use
 // (workflow-parser.ts:326-387).
 //
+// `applySeedControls` also CONSUMES a randomize mode: the same pass that rolls
+// the seed rewrites the control slot to `keep` so the returned document is a
+// fixed point (the LOCK RULE in the module header). That is why every
+// randomize expectation below asserts `pinnedControlIndex` and the post-run
+// widget array, not just the generated number.
+//
 // Cross-references into the module under test:
-//   • vocabulary + aliases ............... seed-control.ts:59-100
-//   • randomSeedInteger + bound clamps ... seed-control.ts:160-199
-//   • seed↔control pairing ............... seed-control.ts:232-338
-//   • nextSeedValue arithmetic ........... seed-control.ts:355-371
-//   • applySeedControls purity contract .. seed-control.ts:397-462
+//   • LOCK RULE (randomize → keep) ........ seed-control.ts:45-58
+//   • vocabulary + aliases ............... seed-control.ts:72-116
+//   • randomSeedInteger + bound clamps ... seed-control.ts:199-215
+//   • seed↔control pairing ............... seed-control.ts:217-354
+//   • nextSeedValue arithmetic ........... seed-control.ts:356-391
+//   • applySeedControls purity + lock .... seed-control.ts:393-523
 // =============================================================================
 
 import { describe, expect, it } from 'vitest';
@@ -101,7 +108,7 @@ function parseSubgraphTree(): UINode[] {
 
 describe('seed control vocabulary', () => {
     // ComfyUI exports `fixed`, this registry lists `keep`; both mean the no-op
-    // (seed-control.ts:64-85). Anything unrecognized must also stay a no-op so
+    // (seed-control.ts:80-88). Anything unrecognized must also stay a no-op so
     // a future ComfyUI mode can never advance a seed by accident.
     it('normalizes stored strings into the four behaviors', () => {
         expect(['randomize', 'increment', 'decrement'].map(parseSeedControlMode)).toEqual([
@@ -117,7 +124,7 @@ describe('seed control vocabulary', () => {
     });
 
     // The guard is what lets resolveControlIndex() decide positionally whether
-    // the neighbour slot really is a control slot (seed-control.ts:77-85), so
+    // the neighbour slot really is a control slot (seed-control.ts:93-101), so
     // it must accept exactly the five stored strings and nothing else.
     it('guards exactly the five registered control strings', () => {
         expect(SEED_CONTROL_VALUES).toEqual(['fixed', 'keep', 'randomize', 'increment', 'decrement']);
@@ -155,7 +162,7 @@ describe('randomSeedInteger', () => {
     });
 
     // The unit is clamped into [0, 1-ε] before multiplying so a runaway source
-    // can never yield hi + 1 (seed-control.ts:196-198).
+    // can never yield hi + 1 (seed-control.ts:212-214).
     it('clamps a unit of exactly one', () => {
         expect(randomSeedInteger({ min: 0, max: 9, random: () => 1 })).toBe(9);
     });
@@ -167,7 +174,7 @@ describe('randomSeedInteger', () => {
     });
 
     // 0xffffffffffffffff (1.8e19, ComfyUI's own seed maximum) exceeds the
-    // exactly-representable range (seed-control.ts:160-163), so it collapses
+    // exactly-representable range (seed-control.ts:171-179), so it collapses
     // onto Number.MAX_SAFE_INTEGER and matches the default window exactly.
     it('collapses a max above the safe-integer window onto Number.MAX_SAFE_INTEGER', () => {
         expect(0xffffffffffffffff).toBe(18446744073709551616);
@@ -179,13 +186,13 @@ describe('randomSeedInteger', () => {
         );
     });
 
-    // hi is lifted onto lo (Math.max in seed-control.ts:194), so an inverted
+    // hi is lifted onto lo (Math.max in seed-control.ts:210), so an inverted
     // pair degenerates to the single-value range [min, min].
     it('lifts an inverted upper bound onto the lower bound', () => {
         expect(randomSeedInteger({ min: 10, max: 2, random: () => 0.5 })).toBe(10);
     });
 
-    // A non-finite unit is treated as 0 (seed-control.ts:197) — lower bound.
+    // A non-finite unit is treated as 0 (seed-control.ts:213) — lower bound.
     it('returns the lower bound for a non-finite unit', () => {
         expect(randomSeedInteger({ min: 0, max: 9, random: () => NaN })).toBe(0);
         expect(randomSeedInteger({ min: 5, max: 9, random: () => Number.POSITIVE_INFINITY })).toBe(5);
@@ -216,14 +223,14 @@ describe('randomSeedInteger', () => {
 // ── nextSeedValue ──────────────────────────────────────────────────────────
 
 describe('nextSeedValue', () => {
-    // increment/decrement add or subtract `step` and clamp (seed-control.ts:364-367).
+    // increment/decrement add or subtract `step` and clamp (seed-control.ts:384-387).
     it('increments by the declared step', () => {
         expect(nextSeedValue(41, { mode: 'increment', min: 0, max: 100, step: 1 })).toBe(42);
         expect(nextSeedValue(41, { mode: 'increment', min: 0, max: 100, step: 3 })).toBe(44);
     });
 
     // Workflows written by other tools may store the seed as a numeric string;
-    // toSeedNumber() rounds it to the same integer (seed-control.ts:174-181).
+    // toSeedNumber() rounds it to the same integer (seed-control.ts:185-197).
     it('coerces a numeric string seed before advancing', () => {
         expect(nextSeedValue('41', { mode: 'increment', min: 0, max: 100, step: 1 })).toBe(42);
     });
@@ -238,7 +245,7 @@ describe('nextSeedValue', () => {
     });
 
     // keep is the no-op but still integer-coerces, so calling it is harmless
-    // (seed-control.ts:342-354).
+    // (seed-control.ts:380-390).
     it('returns the integer-coerced current value for keep', () => {
         expect(nextSeedValue(7.4, { mode: 'keep', min: 0, max: 100, step: 1 })).toBe(7);
     });
@@ -260,7 +267,7 @@ describe('nextSeedValue', () => {
 
 describe('resolveSeedControls', () => {
     // The registry's `linkedTo: 'control_after_generate'` declaration is the
-    // only "this node has a seed" fact (seed-control.ts:286-302). Both KSampler
+    // only "this node has a seed" fact (seed-control.ts:303-318). Both KSampler
     // widgets land at widgets_values 0/1, and 0xffffffffffffffff max collapses
     // onto Number.MAX_SAFE_INTEGER.
     it('pairs a KSampler seed with its registered control slot', () => {
@@ -367,7 +374,7 @@ describe('resolveSeedControls', () => {
 
     // RandomNoise registers `noise_seed` + linkedTo but deliberately omits the
     // companion (RandomNoise.ts:12-24), so slot 1 is adopted positionally —
-    // only because it actually holds a control string (seed-control.ts:238-263).
+    // only because it actually holds a control string (seed-control.ts:254-279).
     it('adopts the following slot positionally for RandomNoise', () => {
         const node = parseNode({ id: 4, type: 'RandomNoise', widgets_values: [0, 'randomize'] });
 
@@ -439,7 +446,7 @@ describe('resolveSeedControls', () => {
 
     // The subgraph sentinel -10 is dropped during flattening, so the widget
     // value IS what gets submitted — the exact reported bug shape
-    // (seed-control.ts:265-274).
+    // (seed-control.ts:281-301).
     it('keeps advancing a seed wired to the subgraph sentinel', () => {
         const nodes = parseWorkflowJson({
             version: 0.4,
@@ -472,7 +479,7 @@ describe('resolveSeedControls', () => {
     });
 
     // Disabled (2) and bypassed (4) nodes never reach the API prompt, so their
-    // seeds must not churn (seed-control.ts:294-304).
+    // seeds must not churn (seed-control.ts:309-320).
     it('skips disabled and bypassed nodes', () => {
         expect(
             resolveSeedControls(
@@ -523,7 +530,7 @@ describe('resolveSeedControls', () => {
 
 describe('applySeedControls', () => {
     // The change entry records exactly what the next serialization submits, and
-    // the returned tree carries that same number (seed-control.ts:397-416).
+    // the returned tree carries that same number (seed-control.ts:395-418).
     it('advances seeds and reports the exact changes', () => {
         const tree = parseTree([
             {
@@ -543,9 +550,28 @@ describe('applySeedControls', () => {
         const result = applySeedControls(tree, { random: () => 0.5 });
 
         expect(result.changes).toEqual([
-            { nodeId: '1', widgetIndex: 0, widgetName: 'seed', mode: 'increment', from: 10, to: 11 },
+            // increment never pins: the control string is left for the next run.
+            {
+                nodeId: '1',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'increment',
+                from: 10,
+                to: 11,
+                pinnedControlIndex: null,
+            },
             // randomize over [0, 2^53-1]: span = 2^53, floor(0.5 * 2^53) = 2^52.
-            { nodeId: '4', widgetIndex: 0, widgetName: 'seed', mode: 'randomize', from: 0, to: 4503599627370496 },
+            // The control slot (widgets_values index 1) is consumed to `keep` in
+            // the same pass (LOCK RULE), hence pinnedControlIndex 1.
+            {
+                nodeId: '4',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 0,
+                to: 4503599627370496,
+                pinnedControlIndex: 1,
+            },
         ]);
         // Only the seed slot changed; every other widget value is untouched.
         expect(result.nodes[0].widgets).toEqual([
@@ -557,9 +583,11 @@ describe('applySeedControls', () => {
             { value: 'normal', index: 5 },
             { value: 1, index: 6 },
         ]);
+        // The randomize node's control slot now reads `keep`, matching the
+        // submitted document the caller serializes after committing this tree.
         expect(result.nodes[1].widgets).toEqual([
             { value: 4503599627370496, index: 0 },
-            { value: 'randomize', index: 1 },
+            { value: 'keep', index: 1 },
             { value: 20, index: 2 },
             { value: 8, index: 3 },
             { value: 'euler', index: 4 },
@@ -570,11 +598,12 @@ describe('applySeedControls', () => {
         expect(tree).toEqual(before);
         expect(tree[0].widgets[0]).toEqual({ value: 10, index: 0 });
         expect(tree[1].widgets[0]).toEqual({ value: 0, index: 0 });
+        expect(tree[1].widgets[1]).toEqual({ value: 'randomize', index: 1 });
     });
 
     // A pass with nothing to do must return the very same objects so a
     // setState(tree) with zero changes causes no re-render churn
-    // (seed-control.ts:400-408).
+    // (seed-control.ts:435-444).
     it('preserves node and widget identity when every mode is keep', () => {
         const tree = parseTree([
             {
@@ -597,9 +626,9 @@ describe('applySeedControls', () => {
         expect(result.nodes[1].widgets[0]).toEqual({ value: 7, index: 0 });
     });
 
-    // Clamping (seed-control.ts:351-353) means an increment at the upper bound
+    // Clamping (seed-control.ts:181-183) means an increment at the upper bound
     // and a decrement at the lower bound both produce from === to, which is
-    // intentionally NOT reported as a change (seed-control.ts:439-443).
+    // intentionally NOT reported as a change (seed-control.ts:494-498).
     it('reports no change for an increment or decrement already at a bound', () => {
         const tree = parseTree([
             {
@@ -625,10 +654,39 @@ describe('applySeedControls', () => {
 
         expect(tree[0].widgets[0]).toEqual({ value: Number.MAX_SAFE_INTEGER, index: 0 });
         expect(result.changes).toEqual([
-            { nodeId: '3', widgetIndex: 0, widgetName: 'seed', mode: 'increment', from: 41, to: 42 },
+            {
+                nodeId: '3',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'increment',
+                from: 41,
+                to: 42,
+                pinnedControlIndex: null,
+            },
         ]);
+        // A clamped no-op produces no change entry at all, so the two bound
+        // nodes keep identity — and, because increment/decrement are never
+        // pinned, their control strings are preserved verbatim.
         expect(result.nodes[0]).toBe(tree[0]);
         expect(result.nodes[1]).toBe(tree[1]);
+        expect(result.nodes[0].widgets).toEqual([
+            { value: Number.MAX_SAFE_INTEGER, index: 0 },
+            { value: 'increment', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+        expect(result.nodes[1].widgets).toEqual([
+            { value: 0, index: 0 },
+            { value: 'decrement', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
         expect(result.nodes[2]).not.toBe(tree[2]);
         expect(result.nodes[2].widgets).toEqual([
             { value: 42, index: 0 },
@@ -642,7 +700,7 @@ describe('applySeedControls', () => {
     });
 
     // Structural sharing: only the changed node, its widgets array and its
-    // seed widget object are new; siblings keep identity (seed-control.ts:400-408).
+    // seed widget object are new; siblings keep identity (seed-control.ts:435-444).
     it('shares structure with every untouched node', () => {
         const tree = parseTree([
             { id: 1, type: 'KSampler', widgets_values: [10, 'increment', 20, 8, 'euler', 'normal', 1] },
@@ -665,10 +723,16 @@ describe('applySeedControls', () => {
         expect(result.nodes[3].widgets[0]).toEqual({ value: 4503599627370496, index: 0 });
         // Sibling widgets keep identity even inside a replaced node.
         expect(result.nodes[0].widgets[1]).toBe(tree[0].widgets[1]);
+        // The randomize node's control widget, however, IS replaced by the
+        // `keep` pin — the increment node's control widget keeps identity
+        // because increment is never pinned (LOCK RULE).
+        expect(result.nodes[3].widgets[1]).not.toBe(tree[3].widgets[1]);
+        expect(result.nodes[3].widgets[1]).toEqual({ value: 'keep', index: 1 });
     });
 
     // A different injected unit pins a different exact integer: span = 2^53,
-    // floor(0.25 * 2^53) = 2^51 = 2251799813685248.
+    // floor(0.25 * 2^53) = 2^51 = 2251799813685248. The mode is still consumed
+    // to `keep`, so the change reports the pinned control slot too.
     it('is fully deterministic for randomize with an injected source', () => {
         const tree = parseTree([
             { id: 1, type: 'KSampler', widgets_values: [0, 'randomize', 20, 8, 'euler', 'normal', 1] },
@@ -677,15 +741,33 @@ describe('applySeedControls', () => {
         const result = applySeedControls(tree, { random: () => 0.25 });
 
         expect(result.changes).toEqual([
-            { nodeId: '1', widgetIndex: 0, widgetName: 'seed', mode: 'randomize', from: 0, to: 2251799813685248 },
+            {
+                nodeId: '1',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 0,
+                to: 2251799813685248,
+                pinnedControlIndex: 1,
+            },
         ]);
-        expect(result.nodes[0].widgets[0]).toEqual({ value: 2251799813685248, index: 0 });
+        expect(result.nodes[0].widgets).toEqual([
+            { value: 2251799813685248, index: 0 },
+            { value: 'keep', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
     });
 
     // Wrapper nodes hold no executable class_type, but their internals are
     // flattened into the prompt, so their seeds must advance too
-    // (seed-control.ts:409-430). The wrapper is replaced because its child
-    // changed; its other fields are carried over unchanged.
+    // (seed-control.ts:443-445). The wrapper is replaced because its child
+    // changed; its other fields are carried over unchanged. The randomize lock
+    // applies to the INTERNAL node's control slot (index 1 of the inner
+    // KSampler), which is what flattenSubgraphNodes puts into the prompt.
     it('recurses into subgraph nodes and preserves the wrapper fields', () => {
         const tree = parseSubgraphTree();
         expect(tree[0].classType).toBe('Bench Subgraph');
@@ -695,13 +777,21 @@ describe('applySeedControls', () => {
 
         // The change records the INTERNAL node id, not the wrapper's.
         expect(result.changes).toEqual([
-            { nodeId: '9', widgetIndex: 0, widgetName: 'seed', mode: 'randomize', from: 0, to: 4503599627370496 },
+            {
+                nodeId: '9',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 0,
+                to: 4503599627370496,
+                pinnedControlIndex: 1,
+            },
         ]);
         expect(result.nodes[0]).not.toBe(tree[0]);
         expect(result.nodes[0].subgraphNodes![0]).not.toBe(tree[0].subgraphNodes![0]);
         expect(result.nodes[0].subgraphNodes![0].widgets).toEqual([
             { value: 4503599627370496, index: 0 },
-            { value: 'randomize', index: 1 },
+            { value: 'keep', index: 1 },
             { value: 20, index: 2 },
             { value: 8, index: 3 },
             { value: 'euler', index: 4 },
@@ -718,7 +808,224 @@ describe('applySeedControls', () => {
         expect(result.nodes[0].widgets).toBe(tree[0].widgets);
         expect(result.nodes[0].subgraphDef).toBe(tree[0].subgraphDef);
         expect(result.nodes[0].subgraphLinks).toBe(tree[0].subgraphLinks);
-        // The input tree's internal seed is unchanged.
+        // The input tree's internal seed + control string are unchanged.
         expect(tree[0].subgraphNodes![0].widgets[0]).toEqual({ value: 0, index: 0 });
+        expect(tree[0].subgraphNodes![0].widgets[1]).toEqual({ value: 'randomize', index: 1 });
+    });
+
+    // ── LOCK RULE — randomize is consumed into keep ─────────────────────
+
+    // The core lock contract (seed-control.ts:45-58, 477-516): the pass that
+    // generates a random seed rewrites the control slot to `keep`, and the
+    // returned tree is a FIXED POINT — running the executor over it again is a
+    // no-op, which is exactly what restoring a generation from its image needs.
+    it('pins randomize to keep so the returned tree is a fixed point', () => {
+        const tree = parseTree([
+            { id: 7, type: 'KSampler', widgets_values: [7, 'randomize', 20, 8, 'euler', 'normal', 1] },
+        ]);
+
+        const result = applySeedControls(tree, { random: () => 0.5 });
+
+        // Full entry: the pinned slot is widgets_values index 1 (KSampler's
+        // registered control_after_generate companion).
+        expect(result.changes).toEqual([
+            {
+                nodeId: '7',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 7,
+                to: 4503599627370496,
+                pinnedControlIndex: 1,
+            },
+        ]);
+        // Full widget array: the seed is the generated number and the control
+        // slot reads `keep` — that pair is what gets submitted.
+        expect(result.nodes[0].widgets).toEqual([
+            { value: 4503599627370496, index: 0 },
+            { value: 'keep', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+        // The input tree still holds the pre-run pair (seed 7 + randomize), so
+        // the pin happened on the copy only.
+        expect(tree[0].widgets[0]).toEqual({ value: 7, index: 0 });
+        expect(tree[0].widgets[1]).toEqual({ value: 'randomize', index: 1 });
+
+        // Fixed point: a second pass over the committed tree finds nothing to
+        // do, rolls no new seed (the source is never consulted) and returns the
+        // very same objects.
+        const replay = applySeedControls(result.nodes, { random: () => 1 });
+        expect(replay.changes).toEqual([]);
+        expect(replay.nodes[0]).toBe(result.nodes[0]);
+        expect(replay.nodes[0].widgets).toBe(result.nodes[0].widgets);
+    });
+
+    // `keep` and ComfyUI's `fixed` ALREADY are the pinned state, so there is
+    // nothing to consume: the mode resolves to the no-op, the target is
+    // filtered out before the pin decision (seed-control.ts:467-468), and the
+    // run reports no change entry at all (so no `pinnedControlIndex` field
+    // exists to assert) and preserves identity. `fixed` is deliberately NOT
+    // byte-rewritten to `keep` — round-trip stability for ComfyUI exports.
+    it('leaves an already keep or fixed control slot byte-identical', () => {
+        const tree = parseTree([
+            { id: 1, type: 'KSampler', widgets_values: [7, 'keep', 20, 8, 'euler', 'normal', 1] },
+            { id: 2, type: 'KSampler', widgets_values: [7, 'fixed', 20, 8, 'euler', 'normal', 1] },
+        ]);
+
+        const result = applySeedControls(tree, { random: () => 0.5 });
+
+        expect(result.changes).toEqual([]);
+        expect(result.nodes[0]).toBe(tree[0]);
+        expect(result.nodes[1]).toBe(tree[1]);
+        expect(result.nodes[0].widgets).toEqual([
+            { value: 7, index: 0 },
+            { value: 'keep', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+        // `fixed` survives verbatim — the alias is never normalized on disk.
+        expect(result.nodes[1].widgets).toEqual([
+            { value: 7, index: 0 },
+            { value: 'fixed', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+    });
+
+    // A KSampler whose widgets_values stops at the seed still resolves the
+    // registry default `randomize` (KSampler.ts:30), but there is no control
+    // widget to pin: the seed advances and `pinnedControlIndex` is null
+    // (seed-control.ts:484-492). The mode therefore survives in the registry
+    // default only — nothing in the document can be rewritten.
+    it('advances a randomize seed with no control slot but pins nothing', () => {
+        const tree = parseTree([{ id: 5, type: 'KSampler', widgets_values: [5] }]);
+
+        // Fixture sanity: the mode comes from the layout default while the
+        // control index is registered but has no widget behind it.
+        expect(resolveSeedControls(tree[0])).toEqual([
+            {
+                valueIndex: 0,
+                valueName: 'seed',
+                controlIndex: 1,
+                mode: 'randomize',
+                min: 0,
+                max: Number.MAX_SAFE_INTEGER,
+                step: 1,
+            },
+        ]);
+
+        const result = applySeedControls(tree, { random: () => 0.5 });
+
+        expect(result.changes).toEqual([
+            {
+                nodeId: '5',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 5,
+                to: 4503599627370496,
+                pinnedControlIndex: null,
+            },
+        ]);
+        // No slot was invented: the widget array still holds the seed alone.
+        expect(result.nodes[0].widgets).toEqual([{ value: 4503599627370496, index: 0 }]);
+    });
+
+    // increment/decrement are intentionally NOT pinned (seed-control.ts:56-58):
+    // they exist to walk the seed across runs, so the control string must stay
+    // exactly as stored and no pin index is reported.
+    it('never pins an increment or a decrement', () => {
+        const tree = parseTree([
+            { id: 1, type: 'KSampler', widgets_values: [10, 'increment', 20, 8, 'euler', 'normal', 1] },
+            { id: 2, type: 'KSampler', widgets_values: [10, 'decrement', 20, 8, 'euler', 'normal', 1] },
+        ]);
+
+        // No random source: neither mode consults it, so the run is exact.
+        const result = applySeedControls(tree);
+
+        expect(result.changes).toEqual([
+            {
+                nodeId: '1',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'increment',
+                from: 10,
+                to: 11,
+                pinnedControlIndex: null,
+            },
+            {
+                nodeId: '2',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'decrement',
+                from: 10,
+                to: 9,
+                pinnedControlIndex: null,
+            },
+        ]);
+        expect(result.nodes[0].widgets).toEqual([
+            { value: 11, index: 0 },
+            { value: 'increment', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+        expect(result.nodes[1].widgets).toEqual([
+            { value: 9, index: 0 },
+            { value: 'decrement', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
+        // The untouched control widgets keep identity — no pin was written.
+        expect(result.nodes[0].widgets[1]).toBe(tree[0].widgets[1]);
+        expect(result.nodes[1].widgets[1]).toBe(tree[1].widgets[1]);
+    });
+
+    // The one deterministic `from === to` case for randomize: unit 0 over
+    // [0, 2^53-1] yields 0, the seed already stored. The entry is still
+    // reported because the MODE PIN is the real change (seed-control.ts:405-407,
+    // 494-498) — a caller comparing from/to must not conclude "nothing ran".
+    it('reports a randomize that coincidentally produced the stored seed', () => {
+        const tree = parseTree([
+            { id: 3, type: 'KSampler', widgets_values: [0, 'randomize', 20, 8, 'euler', 'normal', 1] },
+        ]);
+
+        const result = applySeedControls(tree, { random: () => 0 });
+
+        expect(result.changes).toEqual([
+            {
+                nodeId: '3',
+                widgetIndex: 0,
+                widgetName: 'seed',
+                mode: 'randomize',
+                from: 0,
+                to: 0,
+                pinnedControlIndex: 1,
+            },
+        ]);
+        expect(result.nodes[0].widgets).toEqual([
+            { value: 0, index: 0 },
+            { value: 'keep', index: 1 },
+            { value: 20, index: 2 },
+            { value: 8, index: 3 },
+            { value: 'euler', index: 4 },
+            { value: 'normal', index: 5 },
+            { value: 1, index: 6 },
+        ]);
     });
 });
