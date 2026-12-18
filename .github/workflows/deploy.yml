@@ -1,0 +1,105 @@
+# GitHub Pages deployment for the @presource/comfy Storybook.
+#
+# CHECKOUT CAVEAT: like the sibling verify.yml / release.yml in this directory,
+# this workflow is written for the standalone mirror repository
+# (github.com/presource/comfy), whose root is this package directory — GitHub
+# only runs workflows from a repository-root .github/workflows, so the copy
+# inside the monorepo at packages/presource/comfy/.github/ is dormant here and
+# activates in the mirror repo. It assumes the mirror checkout contains:
+#   - src/**/*.stories.@(tsx|ts) stories (scanned by .storybook/main.ts, whose
+#     '../src/**' glob is relative to the config dir and scoped to this package),
+#   - a .storybook config whose viteFinal (a) sets base: './' for relative asset
+#     paths under the Pages subpath (mirrors the monorepo root
+#     .storybook/main.ts and distribution/comfy-dashboard/vite.config.ts) and
+#     (b) aliases the '@presource/comfy' self-package specifier to src/index.ts,
+#     since a mirror checkout has no self-link for a plain npm install.
+# The build step passes `-c .storybook` explicitly so this package-local config
+# is used regardless of what else sits in the checkout.
+# No lockfile is committed in the mirror repository (see verify.yml), so the
+# install step uses npm without a package-lock.
+#
+# TRANSIENT INSTALLS (--no-save): package.json deliberately stays free of both
+# the Storybook toolchain and React —
+#   - Storybook has no package devDependency (the package publishes source
+#     only), so the CLI + framework + addons are installed transiently.
+#   - @presource/comfy is pure TypeScript with no React dependency of its own,
+#     but its Storybook stories are .tsx listing components over the node
+#     registry, so the JSX runtime is installed transiently at react ^18.2.0 —
+#     the same spec @presource/react declares (the monorepo hoists 18.3.1).
+#
+# Artifact-based Pages flow (configure-pages → upload-pages-artifact →
+# deploy-pages), same shape as distribution/comfy-dashboard/.github/workflows/deploy.yml;
+# it replaces any gh-pages branch push.
+#
+# ONE-TIME REPO SETTING (required, not per-deploy):
+#   Settings → Pages → Build and deployment → Source: "GitHub Actions"
+
+name: Deploy Storybook to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  # Allow manual runs from the Actions tab.
+  workflow_dispatch:
+
+# deploy-pages@v4 needs id-token (OIDC) + pages write; checkout needs read.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; new pushes cancel in-flight deploys.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      # --legacy-peer-deps keeps npm's strict peer resolver from aborting the
+      # install (same guard the comfy-dashboard deploy workflow uses).
+      - name: Install dependencies
+        run: npm install --no-package-lock --no-audit --no-fund --legacy-peer-deps
+
+      # The package itself has no Storybook devDependencies (it publishes
+      # source only), so pin the toolchain here without touching package.json.
+      # Versions match the monorepo's dependencies/storybook stub hub (^10);
+      # addon-links is included because .storybook/main.ts lists it as an addon.
+      # react + react-dom are transient because the package is pure TS and the
+      # .tsx stories need the JSX runtime — see the header rationale.
+      - name: Install Storybook toolchain
+        run: npm install --no-save --no-package-lock --no-audit --no-fund --legacy-peer-deps "storybook@^10.0.0" "@storybook/react-vite@^10.0.0" "@storybook/react@^10.0.0" "@storybook/addon-docs@^10.0.0" "@storybook/addon-links@^10.0.0" "react@^18.2.0" "react-dom@^18.2.0"
+
+      # -c .storybook pins the package-local config (story glob scoped to this
+      # package + relative base + @presource/comfy self-alias from viteFinal).
+      - name: Build Storybook
+        run: npx storybook build -c .storybook -o storybook-static
+
+      # Artifact-based Pages publishing: configure-pages reads/applies repo
+      # Pages settings, upload-pages-artifact packages storybook-static/,
+      # deploy-pages publishes it in the deploy job.
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: storybook-static
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

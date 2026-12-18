@@ -1,0 +1,70 @@
+name: Release @presource/comfy
+
+# Runs on pushes to main and on manual dispatch.
+# verify always runs the tests; only the release job is skipped when
+# package.json's version is already on npm.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Reads the package version and asks the registry whether it already
+  # exists. Outputs should_publish=true only for a new version.
+  check_version:
+    runs-on: ubuntu-latest
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Check if version is already published
+        id: check
+        run: |
+          VERSION=$(jq -r .version package.json)
+          echo "Package version: $VERSION"
+          if npm view "@presource/comfy@$VERSION" version >/dev/null 2>&1; then
+            echo "@presource/comfy@$VERSION is already published — skipping."
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "@presource/comfy@$VERSION is not on npm — will verify then publish."
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Always runs the test suite; the publish job will not start unless this
+  # passes, but verify itself is not gated on the version check.
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  release:
+    needs: [check_version, verify]
+    if: needs.check_version.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Required for npm trusted publishing (OIDC). No NPM_TOKEN is used.
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Node 24's npm supports trusted publishing (>= 11.5.1); pin a version
+      # that also has the `npm trust` CLI (11.15+) so the toolchain is known.
+      - name: Ensure npm supports trusted publishing
+        run: npm install --global 'npm@^11.15.0'
+
+      - name: Publish
+        run: npm publish --access public

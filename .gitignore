@@ -15,6 +15,13 @@ lib/
 out/
 *.tsbuildinfo
 
+# Storybook static output — produced by the deploy.yml workflow and
+# uploaded as a Pages artifact; never committed (matches root .gitignore:15).
+storybook-static/
+
+# Local scratch / captures (root AGENTS.md policy — Temp/ at any depth).
+Temp/
+
 # Test output (vitest run --coverage) and type-test caches
 coverage/
 .vite/

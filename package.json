@@ -26,6 +26,10 @@
     },
     "author": "NQQT",
     "license": "ISC",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/presource/comfy.git"
+    },
     "dependencies": {
         "@presource/core": "*"
     },
